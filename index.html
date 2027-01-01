@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Sword AR</title>
+<title>Sword & Gun AR</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#dff;font:15px system-ui,sans-serif;touch-action:none}
 canvas{position:fixed;inset:0}
@@ -11,6 +11,7 @@ canvas{position:fixed;inset:0}
 #bar button{flex:none;padding:9px 14px}
 #start{position:fixed;z-index:2;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#031018;text-align:center;padding:24px}
 button{font:inherit;padding:12px 26px;border-radius:26px;border:1px solid #4ef;background:#064a63;color:#fff}
+button.active{background:#0f8a9a;border-color:#fff}
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
 canvas{z-index:1}#ov{z-index:2}#hud,#bar,#pill{z-index:3}#start{z-index:4!important}
 #pill{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:6px 14px;border:1px solid #4ef;border-radius:20px;background:#0429}
@@ -22,11 +23,11 @@ canvas{z-index:1}#ov{z-index:2}#hud,#bar,#pill{z-index:3}#start{z-index:4!import
 <div id="hud">Score 0</div>
 <canvas id="ov" style="pointer-events:none"></canvas>
 <div id="bar" style="position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;overflow-x:auto;padding:8px 8px calc(8px + env(safe-area-inset-bottom))">
-<button data-a="what">What?</button><button data-a="talk">Voice</button><button data-a="keys">Keyboard</button><button data-a="screen">Screen</button><button data-a="drones">Drones on/off</button></div>
+<button data-a="weapon" id="wbtn">Switch to Gun</button><button data-a="what">What?</button><button data-a="talk">Voice</button><button data-a="keys">Keyboard</button><button data-a="screen">Screen</button><button data-a="drones">Drones on/off</button></div>
 <div id="pill" hidden></div>
 <div id="start">
-  <h1>Sword AR</h1>
-  <p id="info">Hold your right hand in view to grip the sword. Swing to shoot.</p>
+  <h1>Sword &amp; Gun AR</h1>
+  <p id="info">Hold your right hand in view to grip the weapon. Swing sword or point gun at targets to shoot.</p>
   <button id="go">ENABLE CAMERA &amp; START AR</button>
   <button id="sim">Play on simulated grid</button>
   <button id="flip">Camera: back</button>
@@ -60,7 +61,6 @@ function resize(){
   video.style.transform=facing==='user'?'scaleX(-1)':'';
 }
 addEventListener('resize',resize);
-// screen pixels -> world point at a given depth
 function world(x,y,d=4){const h=Math.tan(Math.PI/6)*d;return V((x/innerWidth*2-1)*h*cam.aspect,(1-y/innerHeight*2)*h,-d)}
 
 // audio
@@ -68,6 +68,16 @@ let ac;
 function tone(f,to,t=.15,type='sine',v=.12){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime;
   o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+t);
   g.gain.setValueAtTime(v,n);g.gain.exponentialRampToValueAtTime(.001,n+t);o.connect(g).connect(ac.destination);o.start();o.stop(n+t)}
+function gunshotSfx(){
+  if(!ac)return;const n=ac.currentTime,len=Math.floor(ac.sampleRate*.18);
+  const buf=ac.createBuffer(1,len,ac.sampleRate),data=buf.getChannelData(0);
+  for(let i=0;i<len;i++)data[i]=(Math.random()*2-1)*Math.exp(-i/(ac.sampleRate*.032));
+  const src=ac.createBufferSource();src.buffer=buf;
+  const f=ac.createBiquadFilter();f.type='bandpass';f.frequency.setValueAtTime(1100,n);f.Q.value=.7;
+  const g=ac.createGain();g.gain.setValueAtTime(.35,n);g.gain.exponentialRampToValueAtTime(.001,n+.18);
+  src.connect(f).connect(g).connect(ac.destination);src.start();
+  tone(160,38,.12,'sawtooth',.22);
+}
 
 // procedural textures and materials
 function tex(draw){const c=document.createElement('canvas');c.width=c.height=1024;c.getContext('2d').scale(4,4);draw(c.getContext('2d'));
@@ -78,10 +88,16 @@ const carbon=tex(g=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++){g.fillStyle=(x+y
 const metal=(color,map,o={})=>new THREE.MeshStandardMaterial({color,map,bumpMap:map,bumpScale:.6,roughnessMap:map,metalnessMap:brushed,metalness:1,roughness:.45,...o});
 const titanium=metal('#cfd6dd',brushed),fibre=metal('#888',carbon,{metalness:.5}),heat=tex(g=>{const l=g.createLinearGradient(0,0,256,256);['#8a7f5a','#7a4a8a','#3450a8','#5aa0c8'].forEach((c,i)=>l.addColorStop(i/3,c));g.fillStyle=l;g.fillRect(0,0,256,256);g.globalAlpha=.35;g.drawImage(brushed.image,0,0)}),blued=metal('#fff',heat);
 const plasma=new THREE.MeshBasicMaterial({color:new THREE.Color(.3,3,4)});
+const dark=metal('#3a4048',brushed);
+const brass=metal('#c9a15a',brushed,{roughness:.35});
+const polymer=new THREE.MeshStandardMaterial({color:'#1d2024',map:carbon,bumpMap:carbon,bumpScale:.9,metalness:.12,roughness:.8});
+const sightGlow=new THREE.MeshBasicMaterial({color:new THREE.Color(.2,3.2,.8)});
 
-// forged katana: grip centred on origin, blade along +y
+const add=(geo,mat,x,y,parent,z=0)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m};
+
+// weapon root
+let weaponMode='sword'; // 'sword' | 'gun'
 const sword=new THREE.Group();scene.add(sword);
-const add=(geo,mat,x,y,parent=sword,z=0)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m};
 const noise=(g,n,a,b,w,h)=>{for(let i=0;i<n;i++){const l=a+Math.random()*(b-a)|0;g.fillStyle=`rgb(${l},${l},${l})`;g.fillRect(Math.random()*256,Math.random()*256,w,h)}};
 const skin=tex(g=>{g.fillStyle='#bbb';g.fillRect(0,0,256,256);noise(g,2500,90,255,4,4)});
 const cloth=tex(g=>{g.fillStyle='#777';g.fillRect(0,0,256,256);for(let i=0;i<256;i+=6){g.fillStyle='#3338';g.fillRect(i,0,2,256);g.fillRect(0,i,256,2)}});
@@ -91,27 +107,82 @@ const steel=tex(g=>{g.fillStyle='#b8bec4';g.fillRect(0,0,256,256);g.lineWidth=.6
   const t=g.createLinearGradient(0,256,0,190);t.addColorStop(0,'#5a4a9c99');t.addColorStop(1,'#a8905000');g.fillStyle=t;g.fillRect(0,190,256,66);
   g.strokeStyle='#fff';g.lineWidth=5;g.beginPath();for(let y=0;y<=256;y+=3)g.lineTo(190+9*Math.sin(y/9)+4*Math.sin(y/3.7),y);g.stroke()});
 steel.repeat.set(1/.16,1/1.75);steel.offset.x=.5;
-const forged=metal('#fff',steel,{bumpScale:.25,roughness:.3}),brass=metal('#c9a15a',brushed,{roughness:.35}),
+const forged=metal('#fff',steel,{bumpScale:.25,roughness:.3}),
   wrap=new THREE.MeshStandardMaterial({color:'#1b2638',map:cloth,bumpMap:cloth,roughness:.95}),
   rayskin=new THREE.MeshStandardMaterial({color:'#ddd6c4',map:skin,bumpMap:skin,bumpScale:2,roughness:.7});
-add(new THREE.CylinderGeometry(.058,.062,.5,32),rayskin,0,0);
+add(new THREE.CylinderGeometry(.058,.062,.5,32),rayskin,0,0,sword);
 for(const dir of[1,-1]){const pts=Array.from({length:97},(_,i)=>{const t=i/96,a=dir*t*Math.PI*10;return V(Math.cos(a)*.066,t*.48-.24,Math.sin(a)*.066)});
-  add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),200,.013,8),wrap,0,0)}
-add(new THREE.CylinderGeometry(.075,.062,.08,32),fibre,0,-.29);
+  add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),200,.013,8),wrap,0,0,sword)}
+add(new THREE.CylinderGeometry(.075,.062,.08,32),fibre,0,-.29,sword);
 const guard=new THREE.Shape();guard.absellipse(0,0,.18,.11,0,Math.PI*2);
 for(const x of[-.11,.11])for(const y of[-.035,.035]){const hole=new THREE.Path();hole.absellipse(x,y,.028,.018,0,Math.PI*2);guard.holes.push(hole)}
-const tsuba=add(new THREE.ExtrudeGeometry(guard,{depth:.025,bevelThickness:.01,bevelSize:.01,bevelSegments:4,curveSegments:40}),blued,0,.28);tsuba.rotation.x=Math.PI/2;
+const tsuba=add(new THREE.ExtrudeGeometry(guard,{depth:.025,bevelThickness:.01,bevelSize:.01,bevelSegments:4,curveSegments:40}),blued,0,.28,sword);tsuba.rotation.x=Math.PI/2;
 for(const x of[-.15,.15,-.05,.05])add(new THREE.SphereGeometry(.012,12,8),titanium,x,.292,sword,Math.abs(x)<.1?.08:0);
-add(new THREE.CylinderGeometry(.062,.066,.11,8),brass,0,.35).scale.z=.4;
+add(new THREE.CylinderGeometry(.062,.066,.11,8),brass,0,.35,sword).scale.z=.4;
 const shape=new THREE.Shape();shape.moveTo(-.055,0);shape.lineTo(.055,0);shape.quadraticCurveTo(.085,1,.01,1.75);shape.quadraticCurveTo(-.035,1.65,-.055,1.55);
 add(new THREE.ExtrudeGeometry(shape,{depth:.012,bevelThickness:.012,bevelSize:.014,bevelSegments:4,curveSegments:48}),forged,0,.31,sword,-.006);
-const dark=metal('#3a4048',brushed);
 for(const z of[-.019,.019]){add(new THREE.BoxGeometry(.018,1.25,.004),dark,-.012,1.02,sword,z);add(new THREE.BoxGeometry(.008,1.35,.004),plasma,-.044,1.07,sword,z)}
-// soft contact shading around the hilt
 const soft=tex(g=>{const r=g.createRadialGradient(128,128,20,128,128,128);r.addColorStop(0,'#000a');r.addColorStop(1,'#0000');g.fillStyle=r;g.fillRect(0,0,256,256)});
 add(new THREE.PlaneGeometry(.3,.66),new THREE.MeshBasicMaterial({map:soft,transparent:true,depthWrite:false}),0,0,sword,-.075);
 
-// invisible hand occluder: depth only, drawn before everything else
+// ---- realistic tactical pistol (grip at origin, barrel along -Z) ----
+const gun=new THREE.Group();gun.visible=false;scene.add(gun);
+const gunBody=new THREE.Group();gun.add(gunBody);
+// Grip (ergonomic slight rake)
+const gripMesh=add(new THREE.BoxGeometry(.105,.38,.17),polymer,0,-.15,.07,gunBody);gripMesh.rotation.x=.22;
+// Backstrap & stippled side panels
+const magBase=add(new THREE.BoxGeometry(.11,.035,.19),dark,0,-.34,.11,gunBody);magBase.rotation.x=.22;
+// Lower receiver frame
+add(new THREE.BoxGeometry(.11,.09,.56),polymer,0,.04,-.12,gunBody);
+// Accessory rail under barrel
+add(new THREE.BoxGeometry(.075,.035,.22),dark,0,-.015,-.28,gunBody);
+// Trigger guard
+const tgBottom=add(new THREE.BoxGeometry(.045,.022,.16),polymer,0,-.11,-.12,gunBody);
+const tgFront=add(new THREE.BoxGeometry(.045,.12,.025),polymer,0,-.05,-.195,gunBody);tgFront.rotation.x=-.22;
+// Trigger
+const trigger=add(new THREE.BoxGeometry(.024,.085,.022),dark,0,-.045,-.095,gunBody);trigger.rotation.x=.28;
+// Slide group (animates backward on shot)
+const slide=new THREE.Group();gunBody.add(slide);
+add(new THREE.BoxGeometry(.115,.135,.58),dark,0,.135,-.12,slide);
+// Slide bevels / top flat
+add(new THREE.BoxGeometry(.092,.02,.56),titanium,0,.205,-.12,slide);
+// Rear slide serrations
+for(let i=0;i<6;i++){const z=.04+i*.022;add(new THREE.BoxGeometry(.122,.085,.01),fibre,0,.135,z,slide)}
+// Ejection port recess
+add(new THREE.BoxGeometry(.025,.055,.14),brass,.05,.15,-.09,slide);
+// Iron sights with fiber-optic dots
+add(new THREE.BoxGeometry(.08,.032,.03),dark,0,.225,.13,slide);
+for(const x of[-.022,.022])add(new THREE.SphereGeometry(.009,8,6),sightGlow,x,.228,.145,slide);
+add(new THREE.BoxGeometry(.022,.034,.025),dark,0,.225,-.385,slide);
+add(new THREE.SphereGeometry(.009,8,6),sightGlow,0,.232,-.395,slide);
+// Barrel & muzzle crown (fixed relative to gunBody)
+const barrel=add(new THREE.CylinderGeometry(.032,.032,.62,16),titanium,0,.14,-.16,gunBody);barrel.rotation.x=Math.PI/2;
+const muzzleHole=add(new THREE.CylinderGeometry(.02,.02,.02,12),new THREE.MeshBasicMaterial({color:'#050505'}),0,.14,-.465,gunBody);muzzleHole.rotation.x=Math.PI/2;
+// Muzzle point & laser sight
+const muzzleLocal=V(0,.14,-.49);
+const laserGeo=new THREE.BufferGeometry().setFromPoints([V(0,0,0),V(0,0,-12)]);
+const laserMat=new THREE.LineBasicMaterial({color:'#ff3030',transparent:true,opacity:.65});
+const laserLine=new THREE.Line(laserGeo,laserMat);laserLine.position.copy(muzzleLocal);gunBody.add(laserLine);
+const laserDot=add(new THREE.SphereGeometry(.035,10,8),new THREE.MeshBasicMaterial({color:new THREE.Color(4,.3,.2)}),0,0,scene);laserDot.visible=false;
+// Muzzle flash cone + light
+const flashMat=new THREE.MeshBasicMaterial({color:new THREE.Color(4,2.4,.5),transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+const flashCone=add(new THREE.ConeGeometry(.14,.42,8),flashMat,0,.14,-.68,gunBody);flashCone.rotation.x=-Math.PI/2;
+const muzzleLight=new THREE.PointLight('#ffb040',0,5);muzzleLight.position.set(0,.14,-.55);gunBody.add(muzzleLight);
+
+let slideBack=0,recoil=0,flashT=0,gunCool=0,lockTime=0,lockedDrone=null,wasGunPinch=false;
+
+// brass casing pool
+const cgeo=new THREE.CylinderGeometry(.012,.012,.042,8);
+const casings=Array.from({length:24},()=>{const m=add(cgeo,brass,0,0,scene);m.visible=false;m.userData={v:V(),rv:V(),t:0};return m});
+function ejectCasing(){
+  const c=casings.find(x=>!x.visible);if(!c)return;
+  c.visible=true;c.position.copy(gunBody.localToWorld(V(.06,.16,-.06)));
+  const right=V(1,.8,.2).applyQuaternion(gun.quaternion).normalize();
+  c.userData.v.copy(right.multiplyScalar(2.2+Math.random()*.8));
+  c.userData.rv.set(rnd(18),rnd(18),rnd(18));c.userData.t=.8;
+}
+
+// invisible hand occluder
 const ghost=new THREE.MeshBasicMaterial({colorWrite:false}),cyl=new THREE.CylinderGeometry(.82,1,1,10,1,true),ball=new THREE.SphereGeometry(1,10,8);
 const chains=[[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20],[1,2,3,4],[0,5],[0,9],[0,13],[0,17]];
 const caps=chains.flatMap(c=>c.slice(1).map((b,i)=>{const m=[cyl,ball,ball].map(geo=>{const o=add(geo,ghost,0,0,scene);o.renderOrder=-1;o.visible=false;return o});
@@ -125,309 +196,6 @@ function occlude(){
     s1.position.copy(a);s1.scale.setScalar(r);s2.position.copy(b);s2.scale.setScalar(r*.82)}
 }
 
-// seat the hilt in the palm crease and size it to the hand
+// seat the weapon in the palm crease and size it to the hand
 function gripPose(h){
-  const unit=2*Math.tan(Math.PI/6)*4/innerHeight,base=(h[0].z+h[5].z+h[9].z+h[17].z)/4;
-  const p=h.map(q=>world(q.x,q.y).add(V(0,0,(base-q.z)*unit))),len=p[0].distanceTo(p[9]);
-  const centre=p[0].clone().multiplyScalar(.25).addScaledVector(p[5],.3).addScaledVector(p[9],.25).addScaledVector(p[17],.2);
-  const y=p[5].clone().sub(p[17]).normalize(),n=p[5].clone().sub(p[0]).cross(p[17].clone().sub(p[0])).normalize();
-  const back=(h[5].x-h[0].x)*(h[17].y-h[0].y)-(h[5].y-h[0].y)*(h[17].x-h[0].x)>0;
-  if(n.z<0)n.negate();
-  const z=n.addScaledVector(y,-n.dot(y)).normalize(),x=y.clone().cross(z);
-  const curled=[8,12,16,20].filter(i=>p[i].distanceTo(p[i-3])<len*.75).length>=3;
-  if(curled&&!grip)tone(2600,700,.25,'sawtooth',.04);grip=curled;
-  for(let i=1;i<21;i++)p[i].z+=len*(back?.22:.12);
-  lm={p,len,back};
-  target.pos.copy(centre);target.dir.copy(y);target.s=Math.min(2.5,Math.max(.5,len/.55));
-  target.q=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,z));
-}
-
-// match reflections and lights to the room
-const snap=document.createElement('canvas'),env=document.createElement('canvas');snap.width=32;snap.height=18;env.width=256;env.height=128;
-const envTex=new THREE.CanvasTexture(env);envTex.mapping=THREE.EquirectangularReflectionMapping;envTex.colorSpace=THREE.SRGBColorSpace;
-const pmrem=new THREE.PMREMGenerator(R),keyLight=new THREE.DirectionalLight('#fff',1),fill=new THREE.HemisphereLight('#fff','#443',.4);scene.add(keyLight,fill);
-let envRT=null,lastLight=0;
-function roomLight(now){
-  if(now-lastLight<250||!video.videoWidth)return;lastLight=now;
-  const sg=snap.getContext('2d',{willReadFrequently:true});sg.drawImage(video,0,0,32,18);
-  const px=sg.getImageData(0,0,32,18).data,sum=[0,0,0];let side=0;
-  for(let i=0;i<px.length;i+=4){for(let c=0;c<3;c++)sum[c]+=px[i+c]/255/576;side+=((i/4%32)<16?-1:1)*(px[i]+px[i+1]+px[i+2])}
-  const bright=(sum[0]+sum[1]+sum[2])/3,m=facing==='user'?-1:1;
-  keyLight.color.setRGB(...sum.map(v=>v/Math.max(bright,.05)));fill.color.copy(keyLight.color);
-  keyLight.intensity=.4+bright*2;keyLight.position.set(m*side/(576*80),1,1);
-  const eg=env.getContext('2d');eg.drawImage(snap,0,0,256,128);
-  eg.fillStyle='#fff6';eg.fillRect(m*side>0?180:40,15,36,24); // soft box so steel keeps a highlight
-  envTex.needsUpdate=true;envRT=pmrem.fromEquirectangular(envTex,envRT);scene.environment=envRT.texture;
-}
-
-// ribbon trail
-const N=24,trail=[],tpos=new Float32Array(N*6),tcol=new Float32Array(N*6),tgeo=new THREE.BufferGeometry(),idx=[];
-tgeo.setAttribute('position',new THREE.BufferAttribute(tpos,3));tgeo.setAttribute('color',new THREE.BufferAttribute(tcol,3));
-for(let i=0;i<N-1;i++){const a=i*2;idx.push(a,a+1,a+2,a+1,a+3,a+2)}tgeo.setIndex(idx);
-const glow={transparent:true,blending:THREE.AdditiveBlending,depthWrite:false};
-const ribbon=new THREE.Mesh(tgeo,new THREE.MeshBasicMaterial({...glow,vertexColors:true,side:THREE.DoubleSide}));ribbon.frustumCulled=false;scene.add(ribbon);
-
-// particle pool
-const P=500,ppos=new Float32Array(P*3),pcol=new Float32Array(P*3),parts=Array.from({length:P},()=>({v:V(),t:0}));let pi=0;
-const pgeo=new THREE.BufferGeometry();pgeo.setAttribute('position',new THREE.BufferAttribute(ppos,3));pgeo.setAttribute('color',new THREE.BufferAttribute(pcol,3));
-const points=new THREE.Points(pgeo,new THREE.PointsMaterial({...glow,size:.07,vertexColors:true}));points.frustumCulled=false;scene.add(points);
-function spark(p,spread,life=.5){const q=parts[pi];ppos.set([p.x,p.y,p.z],pi*3);q.v.set(rnd(spread),rnd(spread),rnd(spread));q.t=life;pi=(pi+1)%P}
-
-// fireballs (pooled)
-const fireMat=new THREE.ShaderMaterial({uniforms:{t:{value:0}},
-  vertexShader:`uniform float t;varying float n;void main(){n=sin(position.x*30.+t*14.)*sin(position.y*27.-t*11.)*sin(position.z*33.+t*9.);
-  gl_Position=projectionMatrix*modelViewMatrix*vec4(position*(1.+.35*n),1.);}`,
-  fragmentShader:`varying float n;void main(){gl_FragColor=vec4(mix(vec3(3.,.8,.1),vec3(.2,2.5,3.),smoothstep(0.,.6,n)),1.);}`});
-const balls=Array.from({length:10},(_,i)=>{const m=add(new THREE.IcosahedronGeometry(.13,3),fireMat,0,0,scene);m.visible=false;
-  if(i<3){m.userData.light=new THREE.PointLight('#ff9040',0,6);scene.add(m.userData.light)}return m});
-function fire(dir){const b=balls.find(b=>!b.visible);if(!b)return;
-  b.visible=true;b.position.copy(sword.localToWorld(V(0,1.6,0)));
-  const d=dir.clone().normalize(),near=drones.filter(e=>e.visible).sort((a,c)=>a.position.distanceTo(b.position)-c.position.distanceTo(b.position))[0];
-  if(near)d.lerp(near.position.clone().sub(b.position).normalize(),.7).normalize();
-  b.userData.v=d.multiplyScalar(11);b.userData.t=1.6;tone(700,90,.35,'sawtooth')}
-const aim=()=>V(0,1,0).applyQuaternion(sword.quaternion).add(V(0,0,-2));
-
-// drones, shadows, shards
-const shadowTex=tex(g=>{const r=g.createRadialGradient(128,128,10,128,128,128);r.addColorStop(0,'#000a');r.addColorStop(1,'#0000');g.fillStyle=r;g.fillRect(0,0,256,256)});
-const drones=[],red=new THREE.MeshBasicMaterial({color:new THREE.Color(4,.2,.1)});
-for(let i=0;i<6;i++){const d=new THREE.Group();add(new THREE.OctahedronGeometry(.28),blued,0,0,d);
-  add(new THREE.SphereGeometry(.08),red,0,0,d).position.z=.25;
-  for(const x of[-.34,.34])add(new THREE.BoxGeometry(.18,.28,.12),titanium,x,0,d);
-  d.userData.ring=add(new THREE.TorusGeometry(.5,.015,6,32),red,0,0,d);
-  d.userData.shadow=add(new THREE.PlaneGeometry(1,.4),new THREE.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false}),0,-.7,d);
-  d.visible=false;scene.add(d);drones.push(d)}
-const sgeo=new THREE.TetrahedronGeometry(.09),shards=Array.from({length:60},()=>{const m=add(sgeo,titanium,0,0,scene);m.visible=false;m.userData={v:V(),t:0};return m});
-let score=0,combo=1,wave=0,freeze=0,shake=0,cool=0,lastSwing=0;
-const hud=()=>$('hud').textContent=`Score ${score}   Combo x${combo}   Wave ${wave}${cool>0?'   Overdrive '+Math.ceil(cool)+'s':''}`;
-function spawn(){wave++;drones.slice(0,Math.min(2+wave,6)).forEach(d=>{const z=5+Math.random()*3;
-  d.userData.home=world(innerWidth*(.15+Math.random()*.7),innerHeight*(.18+Math.random()*.4),z);
-  d.userData.ph=Math.random()*9;d.userData.charge=-Math.random()*3;d.position.copy(d.userData.home);d.visible=true});hud()}
-function shatter(d){d.visible=false;score+=100*combo;combo++;freeze=.045;shake=.12;tone(180,30,.4,'square',.2);
-  let n=0;for(const s of shards)if(!s.visible&&n++<14){s.visible=true;s.position.copy(d.position);s.userData.v.set(rnd(5),rnd(5),rnd(5));s.userData.t=.9}
-  for(let i=0;i<40;i++)spark(d.position,4);hud()}
-
-// AR buttons
-const buttons=['FIRE','OVERDRIVE','SCAN','VOICE','RESET'].map((name,i)=>{const t=tex(g=>{g.fillStyle='#0a5a78cc';g.beginPath();g.arc(128,128,110,0,7);g.fill();
-    g.strokeStyle='#6ff';g.lineWidth=8;g.stroke();g.fillStyle='#fff';g.font='bold 34px system-ui';g.textAlign='center';g.fillText(name,128,140)});
-  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false}));
-  const ring=new THREE.Mesh(new THREE.RingGeometry(.52,.6,40),new THREE.MeshBasicMaterial({color:'#ffb040',depthTest:false}));
-  scene.add(s,ring);s.userData={name,i,ring,hold:0,armed:true,k:1,vk:0};return s});
-function press(b){const u=b.userData;u.k=.65;tone(500,1400,.18);
-  for(let i=0;i<30;i++)spark(b.position,1.5,.35);
-  if(u.name==='FIRE')fire(aim());
-  if(u.name==='OVERDRIVE'&&cool<=0){cool=6;for(const x of[-.5,0,.5])fire(aim().add(V(x)))}
-  if(u.name==='SCAN')act('scan');
-  if(u.name==='VOICE')act('talk');
-  if(u.name==='RESET')reset();}
-
-// hand tracking with One Euro smoothing
-const target={pos:V(),dir:V(0,1,0),q:null,s:1};
-let hand=null,tips=[],lastSeen=0,lastVideo=-1;
-const filters={};
-function euro(key,x,t){const f=filters[key]??={x,dx:0,t};const dt=Math.max((t-f.t)/1000,.001),a=c=>1/(1+1/(6.283*c*dt));
-  f.dx+=a(1)*((x-f.x)/dt-f.dx);f.x+=a(1.2+.01*Math.abs(f.dx))*(x-f.x);f.t=t;return f.x}
-function track(now){
-  if(!landmarker||!video.videoWidth||video.currentTime===lastVideo)return;lastVideo=video.currentTime;
-  const res=landmarker.detectForVideo(video,now),vw=video.videoWidth,vh=video.videoHeight,k=Math.max(innerWidth/vw,innerHeight/vh);
-  const all=res.landmarks.map((h,n)=>h.map((p,i)=>{let x=p.x*vw*k+(innerWidth-vw*k)/2;if(facing==='user')x=innerWidth-x;
-    return{x:euro(n+'x'+i,x,now),y:euro(n+'y'+i,p.y*vh*k+(innerHeight-vh*k)/2,now),z:p.z*vw*k}}));
-  // the sword hand is the one furthest right; any other hand only presses buttons
-  all.sort((a,b)=>b[0].x-a[0].x);
-  tips=all.map(h=>({p:h[8],pinch:Math.hypot(h[4].x-h[8].x,h[4].y-h[8].y)<Math.hypot(h[0].x-h[9].x,h[0].y-h[9].y)*.35}));
-  const h=all[0];hand=h||null;if(!h)return;lastSeen=now;
-  gripPose(h);
-}
-
-// touch fallback
-const ray=new THREE.Raycaster();let drag=null;
-R.domElement.addEventListener('pointerdown',e=>{
-  ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),cam);
-  const b=ray.intersectObjects(buttons)[0];if(b)return press(b.object);
-  drag={x:e.clientX,y:e.clientY,moved:false}});
-addEventListener('pointermove',e=>{if(!drag)return;if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>12)drag.moved=true;
-  if(!hand){const p=world(e.clientX,e.clientY);target.q=null;target.dir.copy(p).sub(target.pos).setZ(0).add(V(0,.6,0)).normalize();target.pos.lerp(p,.3)}});
-addEventListener('pointerup',()=>{if(drag&&!drag.moved)fire(aim());drag=null});
-
-
-// ---- scanner, keyboard, screen ----
-const ov=$('ov'),g=ov.getContext('2d');
-let W,H,tip=null,pinch=false,was=false,typed='',panel={x:20,y:90},pdrag=null,objs=[],pointed=null,find='',keys=false,screen=false,detector=null,lastDet=0;
-const speak=t=>{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t))};
-const inside=(p,b)=>p.x>b.x&&p.x<b.x+b.w&&p.y>b.y&&p.y<b.y+b.h;
-function box(x,y,w,h,fill){g.fillStyle=fill;g.beginPath();g.roundRect(x,y,w,h,8);g.fill()}
-function text(t,x,y,size=15,color='#fff'){g.fillStyle=color;g.font=size+'px system-ui';g.textAlign='center';g.fillText(t,x,y)}
-function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
-
-function keyboard(press){
-  const rows=['QWERTYUIOP','ASDFGHJKL','ZXCVBNM⌫',' '],kh=44,top=H-70-rows.length*(kh+4);
-  rows.forEach((r,i)=>{const n=[...r].length,kw=r===' '?W*.6:(W-8)/10,left=(W-n*kw)/2;
-    [...r].forEach((ch,j)=>{const k={x:left+j*kw+2,y:top+i*(kh+4),w:kw-4,h:kh},on=tip&&inside(tip,k);
-      box(k.x,k.y,k.w,k.h,on?'#f2b134':'#000a');text(ch===' '?'space':ch,k.x+k.w/2,k.y+29,18);
-      if(on&&press)typed=ch==='⌫'?typed.slice(0,-1):typed+ch})})
-}
-
-function virtualScreen(){
-  const w=Math.min(300,W-40),h=130;
-  if(pinch&&!was&&tip&&inside(tip,{...panel,w,h}))pdrag={x:tip.x-panel.x,y:tip.y-panel.y};
-  if(!pinch)pdrag=null;
-  if(pdrag&&tip)panel={x:tip.x-pdrag.x,y:tip.y-pdrag.y};
-  box(panel.x,panel.y,w,h,'#061a2ee0');
-  const cx=panel.x+w/2;
-  text('Virtual screen (pinch to move)',cx,panel.y+24,13,'#8fd0ff');
-  text(typed.slice(-28)||'Type with the keyboard',cx,panel.y+62,18);
-  text('I see: '+([...new Set(objs.map(d=>d.name))].join(', ')||'nothing yet').slice(0,34),cx,panel.y+102,13);
-}
-
-function overlay(now){
-  if(W!==innerWidth||H!==innerHeight){W=ov.width=innerWidth;H=ov.height=innerHeight}
-  g.clearRect(0,0,W,H);
-  const f=now-lastSeen<200?tips.at(-1):null;tip=f?f.p:null;pinch=!!f&&f.pinch;
-  if(detector&&video.videoWidth&&scan&&now-lastDet>220){lastDet=now;
-    const vw=video.videoWidth,vh=video.videoHeight,k=Math.max(W/vw,H/vh);
-    objs=detector.detectForVideo(video,now).detections.map(d=>{const b=d.boundingBox;let x=b.originX*k+(W-vw*k)/2;if(facing==='user')x=W-x-b.width*k;
-      return{name:d.categories[0].categoryName,score:d.categories[0].score,x,y:b.originY*k+(H-vh*k)/2,w:b.width*k,h:b.height*k}})}
-  const hit=scan&&!keys&&!wave?tips.map(t=>objs.filter(d=>now-lastSeen<200&&inside(t.p,d)).sort((a,b)=>a.w*a.h-b.w*b.h)[0]).find(Boolean):null;
-  if(hit&&hit.name!==pointed?.name)speak('That is a '+hit.name);
-  pointed=hit||null;
-  if(scan)for(const d of objs){const on=d===hit||(find&&d.name.includes(find)),L=Math.min(d.w,d.h)*.22;
-    g.strokeStyle=on?'#f2b134':'#6ff';g.lineWidth=on?5:3;
-    for(const[x,y,a,b]of[[d.x,d.y,1,1],[d.x+d.w,d.y,-1,1],[d.x,d.y+d.h,1,-1],[d.x+d.w,d.y+d.h,-1,-1]]){g.beginPath();g.moveTo(x+a*L,y);g.lineTo(x,y);g.lineTo(x,y+b*L);g.stroke()}
-    text(d.name+' '+Math.round(d.score*100)+'%',d.x+d.w/2,d.y+18,14);
-    for(const ball of balls)if(ball.visible&&ball.userData.t<1.4){const v=ball.position.clone().project(cam);
-      if(inside({x:(v.x+1)/2*W,y:(1-v.y)/2*H},d)){ball.visible=false;score+=50;hud();say('Scanned: '+d.name+' +50');speak(d.name);
-        for(let i=0;i<40;i++)spark(ball.position,3);d.flash=now}}
-    if(now-d.flash<500){g.lineWidth=2;g.beginPath();g.arc(d.x+d.w/2,d.y+d.h/2,(now-d.flash)/3,0,7);g.stroke()}}
-  if(screen)virtualScreen();
-  if(keys)keyboard(pinch&&!was);
-  was=pinch;
-}
-function act(a){
-  if(a==='what'){const d=pointed||[...objs].sort((x,y)=>y.w*y.h-x.w*x.h)[0];speak(d?'That is a '+d.name:'I cannot tell yet')}
-  if(a==='keys'){keys=!keys;buttons.forEach(b=>{b.visible=b.userData.ring.visible=!keys})}
-  if(a==='screen')screen=!screen;
-  if(a==='drones'){if(wave){wave=0;drones.forEach(d=>d.visible=false);hud()}else spawn()}
-  if(a==='talk')voice(!listening);
-  if(a==='scan'){scan=!scan;if(!scan)objs=[];say('Scanner '+(scan?'on':'off'))}
-}
-let scan=true,listening=false,rec=null,lang='en-IN',pillTimer,lastCmd={};
-function say(t){const p=$('pill');p.hidden=false;p.textContent=t.slice(-40);clearTimeout(pillTimer);pillTimer=setTimeout(()=>p.hidden=true,3000)}
-function reset(){score=0;combo=1;wave=0;cool=0;hand=null;drones.forEach(d=>d.visible=false);target.pos=world(innerWidth*.65,innerHeight*.7);target.dir.set(0,1,0);target.q=null;target.s=1;spawn()}
-const commands=[[/fire|shoot/,()=>fire(aim())],[/overdrive|triple/,()=>press(buttons[1])],
-  [/scan|identify/,()=>{scan=true;const d=[...objs].sort((a,b)=>b.score-a.score)[0];if(d){find=d.name;speak('That is a '+d.name)}else speak('Nothing identified yet')}],
-  [/switch camera/,()=>flipCamera()],[/reset/,reset],[/keyboard/,()=>act('keys')],[/screen/,()=>act('screen')],[/clear/,()=>find='']];
-function voice(on){
-  const S=window.SpeechRecognition||window.webkitSpeechRecognition;if(!S)return say('Voice is not supported here');
-  listening=on;rec?.abort();rec=null;say(on?'Listening…':'Voice off');if(on)listen(S);
-}
-function listen(S){
-  const r=rec=new S(),done=new Set();r.continuous=r.interimResults=true;r.lang=lang;
-  r.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript.toLowerCase();say(t);
-    const m=e.results[i].isFinal&&t.match(/find (?:the |a |my )?(.+)/);if(m)find=m[1].trim();
-    commands.forEach(([re,run],n)=>{const key=i+':'+n,now=performance.now();
-      if(re.test(t)&&!done.has(key)&&!(now-lastCmd[n]<900)){done.add(key);lastCmd[n]=now;run()}})}};
-  r.onerror=e=>{if(e.error==='language-not-supported')lang='en-US';
-    else if(/not-allowed|service|audio/.test(e.error)){listening=false;say('Microphone error: '+e.error)}};
-  r.onend=()=>{if(listening&&rec===r)setTimeout(()=>{if(listening&&rec===r)listen(S)},250)};
-  r.start();
-}
-$('bar').onclick=e=>{const a=e.target.dataset.a;if(a)act(a)};
-
-const clock=new THREE.Clock(),tipNow=V(),tipOld=V();
-function frame(){
-  const real=Math.min(clock.getDelta(),.05),now=performance.now();
-  track(now);
-  let dt=real;if(freeze>0){freeze-=real;dt=0}
-  const t=clock.elapsedTime;fireMat.uniforms.t.value=t;
-  if(cool>0){cool-=dt;hud()}
-  roomLight(now);
-  const ease=1-Math.exp(-real*(grip?30:9));
-  sword.position.lerp(target.pos,ease);
-  sword.quaternion.slerp(target.q||new THREE.Quaternion().setFromUnitVectors(V(0,1,0),target.dir),ease);
-  sword.scale.setScalar(sword.scale.x+(target.s-sword.scale.x)*ease);
-  sword.updateMatrixWorld();occlude();
-
-  tipNow.copy(sword.localToWorld(V(0,2.05,0)));
-  const speed=tipNow.distanceTo(tipOld)/real;tipOld.copy(tipNow);
-  if(speed/sword.scale.x>14&&now-lastSwing>400&&now>1000){lastSwing=now;tone(150,900,.2,'triangle');fire(aim())}
-  trail.unshift({a:sword.localToWorld(V(0,.9,0)),b:tipNow.clone(),t:now,s:Math.min(speed/10,1)});
-  while(trail.length>N||now-trail.at(-1)?.t>180)trail.pop();
-  for(let i=0;i<N;i++){const s=trail[Math.min(i,trail.length-1)];if(!s)break;const f=Math.max(0,1-(now-s.t)/180)*s.s;
-    tpos.set([s.a.x,s.a.y,s.a.z,s.b.x,s.b.y,s.b.z],i*6);tcol.set([0,f*.3,f*.5,f*.3,f*1.5,f*2],i*6)}
-  tgeo.attributes.position.needsUpdate=tgeo.attributes.color.needsUpdate=true;
-
-  balls.forEach(b=>{const l=b.userData.light;if(b.visible){
-      b.position.addScaledVector(b.userData.v,dt);b.userData.t-=dt;
-      for(let i=0;i<2;i++){const a=t*12+i*3.14;spark(b.position.clone().add(V(Math.cos(a)*.22,Math.sin(a)*.22,0)),.3,.35)}
-      for(const d of drones)if(d.visible&&d.position.distanceTo(b.position)<.55){shatter(d);b.visible=false;break}
-      if(b.userData.t<0){b.visible=false;combo=1;hud()}}
-    if(l){l.intensity=b.visible?12:0;l.position.copy(b.position)}});
-
-  for(const d of drones)if(d.visible){const u=d.userData;
-    d.position.copy(u.home).add(V(Math.sin(t+u.ph)*.3,Math.sin(t*1.7+u.ph)*.2,0));
-    u.charge+=dt*.4;u.ring.visible=u.charge>0;u.ring.scale.setScalar(Math.max(.1,1.6-u.charge));
-    if(u.charge>1){u.charge=-2;combo=1;shake=.2;tone(90,40,.5,'sawtooth',.2);hud()}}
-  if(wave&&!drones.some(d=>d.visible))spawn();
-
-  for(const s of shards)if(s.visible){const u=s.userData;u.t-=dt;u.v.y-=6*dt;s.position.addScaledVector(u.v,dt);s.rotation.x+=9*dt;s.rotation.y+=7*dt;if(u.t<0)s.visible=false}
-  parts.forEach((q,i)=>{q.t=Math.max(0,q.t-dt);const f=q.t*3;pcol.set([f,f*.45,f*.15],i*3);
-    ppos[i*3]+=q.v.x*dt;ppos[i*3+1]+=(q.v.y+.4)*dt;ppos[i*3+2]+=q.v.z*dt});
-  pgeo.attributes.position.needsUpdate=pgeo.attributes.color.needsUpdate=true;
-
-  const size=Math.min(innerWidth*.2,innerHeight*.11,80);
-  for(const b of buttons){const u=b.userData,sx=size*.65,sy=innerHeight*(.18+u.i*.13);
-    b.position.copy(world(sx,sy,3));const unit=size*2*Math.tan(Math.PI/6)*3/innerHeight;
-    const touch=b.visible&&now-lastSeen<200&&tips.find(f=>Math.hypot(f.p.x-sx,f.p.y-sy)<size*.6);
-    u.hold=touch?u.hold+real:0;if(!touch)u.armed=true;
-    if(touch&&u.armed&&(u.hold>.18||touch.pinch)){u.armed=false;press(b)}
-    u.vk+=((1-u.k)*300-u.vk*14)*real;u.k+=u.vk*real;b.scale.setScalar(unit*u.k);
-    u.ring.position.copy(b.position);u.ring.scale.setScalar(unit*u.k);
-    u.ring.geometry.setDrawRange(0,Math.floor(Math.min(u.hold/.18,1)*40)*6)}
-
-  shake=Math.max(0,shake-real*.6);cam.position.set(rnd(shake*.3),rnd(shake*.3),0);
-  composer.render();
-  overlay(now);
-}
-
-const help={NotAllowedError:'Camera permission was denied, or this frame blocks it. Allow Camera in site settings.',
-  NotFoundError:'No camera was found.',NotReadableError:'Another app is using the camera. Close it.',
-  InsecureContext:'Open this page over https or localhost, not as a file.'};
-async function openCamera(){
-  if(!window.isSecureContext||!navigator.mediaDevices)throw{name:'InsecureContext'};
-  video.srcObject?.getTracks().forEach(t=>t.stop());
-  let stream,backup=false;
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false})}
-  catch(e){if(e.name==='NotAllowedError')throw e;backup=true;stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}
-  const mode=stream.getVideoTracks()[0].getSettings().facingMode;facing=mode||(backup?'user':facing);
-  video.srcObject=stream;await video.play();resize();
-}
-async function loadModels(){
-  say('Loading hand tracking and scanner…');
-  try{
-    const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14',M='https://storage.googleapis.com/mediapipe-models/';
-    const T=await import(CDN+'/vision_bundle.mjs'),files=await T.FilesetResolver.forVisionTasks(CDN+'/wasm');
-    const make=(C,path,extra)=>C.createFromOptions(files,{baseOptions:{modelAssetPath:M+path},runningMode:'VIDEO',...extra});
-    landmarker=await make(T.HandLandmarker,'hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{numHands:2});
-    detector=await make(T.ObjectDetector,'object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite',{scoreThreshold:.4,maxResults:5});
-    say('Tracking ready');
-  }catch(e){console.warn(e);say('Tracking failed to load: use touch')}
-}
-function begin(){
-  $('start').remove();resize();target.pos=world(innerWidth*.65,innerHeight*.7);sword.position.copy(target.pos);spawn();
-  R.setAnimationLoop(frame);
-}
-async function flipCamera(){
-  const old=facing;facing=facing==='user'?'environment':'user';$('flip')&&($('flip').textContent='Camera: '+(facing==='user'?'front':'back'));
-  if(!video.srcObject)return;
-  try{await openCamera()}catch(e){facing=old;say('Switch failed: '+e.name);openCamera().catch(()=>{})}
-}
-$('flip').onclick=flipCamera;
-$('go').onclick=async()=>{
-  $('go').disabled=true;ac??=new AudioContext();$('info').textContent='Requesting camera…';
-  try{await openCamera();begin();loadModels()}
-  catch(e){$('info').textContent=e.name+': '+(help[e.name]||e.message);$('go').disabled=false;$('go').textContent='Retry'}
-};
-$('sim').onclick=()=>{ac??=new AudioContext();video.srcObject?.getTracks().forEach(t=>t.stop());document.body.classList.add('sim');begin()};
-resize();
-</script>
-</body>
-</html>
+  const unit=2*Math.tan(Math.
