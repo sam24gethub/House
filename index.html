@@ -7,24 +7,25 @@
 <title>Sword &amp; Gun AR</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#dff;font:15px system-ui,sans-serif;touch-action:none}
-canvas{position:fixed;inset:0}
-#hud{position:fixed;top:calc(env(safe-area-inset-top) + 8px);left:8px;right:8px;padding:9px;text-align:center;border:1px solid #4ef;border-radius:10px;background:#0428;backdrop-filter:blur(6px)}
+canvas{position:fixed;inset:0;z-index:1}
+#hud{position:fixed;top:calc(env(safe-area-inset-top) + 8px);left:8px;right:8px;padding:9px;text-align:center;border:1px solid #4ef;border-radius:10px;background:#0428;backdrop-filter:blur(6px);z-index:3}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;overflow-x:auto;padding:8px 8px calc(8px + env(safe-area-inset-bottom));z-index:3}
 #bar button{flex:none;padding:9px 14px}
 #start{position:fixed;z-index:20;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#031018;text-align:center;padding:24px}
 button{font:inherit;padding:12px 26px;border-radius:26px;border:1px solid #4ef;background:#064a63;color:#fff;cursor:pointer}
 button.active{background:#0f8a9a;border-color:#fff}
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
-canvas{z-index:1}#ov{z-index:2}#hud,#bar,#pill{z-index:3}
-#pill{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:6px 14px;border:1px solid #4ef;border-radius:20px;background:#0429}
+#ov{position:fixed;inset:0;z-index:2;pointer-events:none}
+#pill{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:6px 14px;border:1px solid #4ef;border-radius:20px;background:#0429;z-index:3}
 .sim{background:linear-gradient(#4ef4 1px,transparent 1px) 0 0/48px 48px,linear-gradient(90deg,#4ef4 1px,transparent 1px) 0 0/48px 48px,#031018}
 #err{max-width:520px;color:#ffb4a2;font-size:13px;white-space:pre-wrap}
 </style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
 </head>
 <body>
 <div id="hud">Score 0</div>
-<canvas id="ov" style="pointer-events:none"></canvas>
-<div id="bar" style="position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;overflow-x:auto;padding:8px 8px calc(8px + env(safe-area-inset-bottom))">
+<canvas id="ov"></canvas>
+<div id="bar">
   <button data-a="weapon" id="wbtn" type="button">Switch to Gun</button>
   <button data-a="what" type="button">What?</button>
   <button data-a="talk" type="button">Voice</button>
@@ -55,50 +56,53 @@ window.addEventListener('unhandledrejection', e => {
 
 <script type="module">
 import * as THREE from 'three';
-import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
-import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
-import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
-import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
-import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 
 const $ = id => document.getElementById(id);
 const V = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
 const rnd = s => (Math.random()-.5)*s;
-
-const R = new THREE.WebGLRenderer({antialias:true,alpha:true});
-R.setClearColor(0,0);
-R.setPixelRatio(Math.min(devicePixelRatio,2));
-R.toneMapping = THREE.ACESFilmicToneMapping;
-document.body.prepend(R.domElement);
-
-const scene = new THREE.Scene();
-const cam = new THREE.PerspectiveCamera(60,1,.1,100);
-scene.environment = new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment()).texture;
-
-const composer = new EffectComposer(R);
-composer.addPass(new RenderPass(scene,cam));
-const bloom = new UnrealBloomPass(new THREE.Vector2(256,256),.5,.35,.92);
-Object.assign(bloom.blendMaterial,{blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,blendSrcAlpha:THREE.ZeroFactor,blendDstAlpha:THREE.OneFactor});
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
 
 const video = document.createElement('video');
 video.autoplay = video.playsInline = video.muted = true;
 for (const a of ['autoplay','muted','playsinline']) video.setAttribute(a,'');
 document.body.prepend(video);
 
-let facing='environment', landmarker;
+const ov = $('ov'), g = ov.getContext('2d');
+let W=0, H=0, facing='environment', camBusy=false, landmarker=null, lastVideo=-1;
+let R=null, scene=null, cam=null, clock=null, started=false;
+let sword, gun, gunBody, slide, muzzleLocal, laserGeo, laserDot, flashMat, flashCone, muzzleLight;
+let drones=[], bullets=[], balls=[], casings=[];
+let activeBullets=0, activeBalls=0;
+let weaponMode='sword', score=0, combo=1, wave=0, shake=0;
+let slideBack=0, recoil=0, flashT=0, gunCool=0, lockTime=0, lockedDrone=null, wasGunPinch=false;
+let hand=null, lastSeen=0, drag=null, pillTimer=null, ac=null, noiseBuf=null;
+
+const target={pos:V(),dir:V(0,1,0),q:null,s:1};
+const tmpRight=V(),tmpOrigin=V(),tmpDir=V(),tmpVec=V(),tmpUp=V(),tmpX=V(),tmpY=V(),tmpZ=V();
+const tmpBasis=new THREE.Matrix4(),tmpQuat=new THREE.Quaternion(),aimRay=new THREE.Ray();
+
+function say(t){const p=$('pill');p.hidden=false;p.textContent=t.slice(-45);clearTimeout(pillTimer);pillTimer=setTimeout(()=>p.hidden=true,3000)}
+function hud(){$('hud').textContent=`Score ${score}  Combo x${combo}  Wave ${wave}  [${weaponMode.toUpperCase()}]`}
+function world(x,y,d=4){const h=Math.tan(Math.PI/6)*d;return V((x/innerWidth*2-1)*h*cam.aspect,(1-y/innerHeight*2)*h,-d)}
+
 function resize(){
   const w=innerWidth, h=innerHeight;
-  R.setSize(w,h); composer.setSize(w,h);
-  cam.aspect=w/h; cam.updateProjectionMatrix();
+  W=ov.width=w; H=ov.height=h;
+  if(R&&cam){R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
   video.style.transform = facing==='user' ? 'scaleX(-1)' : '';
 }
 addEventListener('resize', resize);
-function world(x,y,d=4){const h=Math.tan(Math.PI/6)*d;return V((x/innerWidth*2-1)*h*cam.aspect,(1-y/innerHeight*2)*h,-d)}
 
-let ac;
-function tone(f,to,t=.15,type='sine',v=.12){
+function ensureAudio(){
+  ac ??= new (window.AudioContext||window.webkitAudioContext)();
+  if(ac.state==='suspended')ac.resume().catch(()=>{});
+  if(!noiseBuf){
+    const len=Math.floor(ac.sampleRate*.16);
+    noiseBuf=ac.createBuffer(1,len,ac.sampleRate);
+    const data=noiseBuf.getChannelData(0);
+    for(let i=0;i<len;i++)data[i]=(Math.random()*2-1)*Math.exp(-i/(ac.sampleRate*.03));
+  }
+}
+function tone(f,to,t=.14,type='sine',v=.12){
   if(!ac)return;
   const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime;
   o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+t);
@@ -106,84 +110,98 @@ function tone(f,to,t=.15,type='sine',v=.12){
   o.connect(g).connect(ac.destination);o.start();o.stop(n+t);
 }
 function gunshotSfx(){
-  if(!ac)return;
-  const n=ac.currentTime,len=Math.floor(ac.sampleRate*.18);
-  const buf=ac.createBuffer(1,len,ac.sampleRate),data=buf.getChannelData(0);
-  for(let i=0;i<len;i++)data[i]=(Math.random()*2-1)*Math.exp(-i/(ac.sampleRate*.032));
-  const src=ac.createBufferSource();src.buffer=buf;
+  if(!ac||!noiseBuf)return;
+  const n=ac.currentTime,src=ac.createBufferSource();src.buffer=noiseBuf;
   const f=ac.createBiquadFilter();f.type='bandpass';f.frequency.setValueAtTime(1100,n);f.Q.value=.7;
-  const g=ac.createGain();g.gain.setValueAtTime(.35,n);g.gain.exponentialRampToValueAtTime(.001,n+.18);
+  const g=ac.createGain();g.gain.setValueAtTime(.32,n);g.gain.exponentialRampToValueAtTime(.001,n+.16);
   src.connect(f).connect(g).connect(ac.destination);src.start();
-  tone(160,38,.12,'sawtooth',.22);
+  tone(160,38,.12,'sawtooth',.2);
 }
 
-function tex(draw){
-  const c=document.createElement('canvas');c.width=c.height=512;c.getContext('2d').scale(2,2);draw(c.getContext('2d'));
-  const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t;
-}
-const brushed=tex(g=>{g.fillStyle='#999';g.fillRect(0,0,256,256);for(let i=0;i<800;i++){const l=100+Math.random()*155|0;g.fillStyle=`rgb(${l},${l},${l})`;g.fillRect(Math.random()*256,Math.random()*256,1,Math.random()*40)}});
-const carbon=tex(g=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++){g.fillStyle=(x+y)%2?'#222':'#555';g.fillRect(x*16,y*16,15,15)}});
-const metal=(color,map,o={})=>new THREE.MeshStandardMaterial({color,map,bumpMap:map,bumpScale:.5,roughnessMap:map,metalnessMap:brushed,metalness:1,roughness:.45,...o});
-const titanium=metal('#cfd6dd',brushed);
-const dark=metal('#3a4048',brushed), brass=metal('#c9a15a',brushed,{roughness:.35});
-const polymer=new THREE.MeshStandardMaterial({color:'#1d2024',map:carbon,bumpMap:carbon,bumpScale:.8,metalness:.12,roughness:.8});
-const plasma=new THREE.MeshBasicMaterial({color:new THREE.Color(.3,3,4)});
-const sightGlow=new THREE.MeshBasicMaterial({color:new THREE.Color(.2,3.2,.8)});
-const add=(geo,mat,x,y,parent,z=0)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m};
-
-let weaponMode='sword';
-const sword=new THREE.Group();scene.add(sword);
-add(new THREE.CylinderGeometry(.058,.062,.5,24),brass,0,0,sword);
-add(new THREE.BoxGeometry(.12,1.65,.025),titanium,0,1.05,sword);
-add(new THREE.BoxGeometry(.02,1.35,.032),plasma,-.04,1.05,sword);
-
-const gun=new THREE.Group();gun.visible=false;scene.add(gun);
-const gunBody=new THREE.Group();gun.add(gunBody);
-const gripMesh=add(new THREE.BoxGeometry(.105,.38,.17),polymer,0,-.15,.07,gunBody);gripMesh.rotation.x=.22;
-add(new THREE.BoxGeometry(.11,.09,.56),polymer,0,.04,-.12,gunBody);
-const slide=new THREE.Group();gunBody.add(slide);
-add(new THREE.BoxGeometry(.115,.135,.58),dark,0,.135,-.12,slide);
-add(new THREE.BoxGeometry(.092,.02,.56),titanium,0,.205,-.12,slide);
-add(new THREE.SphereGeometry(.01,8,6),sightGlow,0,.232,-.395,slide);
-add(new THREE.CylinderGeometry(.032,.032,.62,16),titanium,0,.14,-.16,gunBody).rotation.x=Math.PI/2;
-
-const muzzleLocal=V(0,.14,-.49);
-const laserGeo=new THREE.BufferGeometry().setFromPoints([V(0,0,0),V(0,0,-12)]);
-const laserLine=new THREE.Line(laserGeo,new THREE.LineBasicMaterial({color:'#ff3030',transparent:true,opacity:.75}));
-laserLine.position.copy(muzzleLocal);gunBody.add(laserLine);
-const laserDot=add(new THREE.SphereGeometry(.04,10,8),new THREE.MeshBasicMaterial({color:new THREE.Color(4,.3,.2)}),0,0,scene);laserDot.visible=false;
-const flashMat=new THREE.MeshBasicMaterial({color:new THREE.Color(4,2.4,.5),transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
-const flashCone=add(new THREE.ConeGeometry(.14,.42,8),flashMat,0,.14,-.68,gunBody);flashCone.rotation.x=-Math.PI/2;
-const muzzleLight=new THREE.PointLight('#ffb040',0,5);muzzleLight.position.set(0,.14,-.55);gunBody.add(muzzleLight);
-
-let slideBack=0,recoil=0,flashT=0,gunCool=0,lockTime=0,lockedDrone=null,wasGunPinch=false;
-const casings=Array.from({length:20},()=>{const m=add(new THREE.CylinderGeometry(.012,.012,.042,8),brass,0,0,scene);m.visible=false;m.userData={v:V(),rv:V(),t:0};return m});
-function ejectCasing(){
-  const c=casings.find(x=>!x.visible);if(!c)return;
-  c.visible=true;c.position.copy(gunBody.localToWorld(V(.06,.16,-.06)));
-  c.userData.v.copy(V(1,.8,.2).applyQuaternion(gun.quaternion).normalize().multiplyScalar(2.5));
-  c.userData.rv.set(rnd(18),rnd(18),rnd(18));c.userData.t=.8;
+function makeEnvTex(){
+  const c=document.createElement('canvas');c.width=128;c.height=64;
+  const ctx=c.getContext('2d');
+  const grad=ctx.createLinearGradient(0,0,0,64);
+  grad.addColorStop(0,'#2b4c65');grad.addColorStop(.5,'#141c24');grad.addColorStop(1,'#090c10');
+  ctx.fillStyle=grad;ctx.fillRect(0,0,128,64);
+  ctx.fillStyle='#dff8';ctx.fillRect(72,12,24,10);
+  const t=new THREE.CanvasTexture(c);t.mapping=THREE.EquirectangularReflectionMapping;return t;
 }
 
-const bullets=Array.from({length:18},()=>{
-  const m=add(new THREE.CylinderGeometry(.018,.018,.45,8),new THREE.MeshBasicMaterial({color:new THREE.Color(4,2.8,.8)}),0,0,scene);
-  m.geometry.rotateX(Math.PI/2);m.visible=false;m.userData={v:V(),t:0};return m;
-});
-const balls=Array.from({length:10},()=>add(new THREE.IcosahedronGeometry(.13,2),plasma,0,0,scene));
-balls.forEach(b=>b.visible=false);
+function initScene(){
+  if(started)return;
+  R = new THREE.WebGLRenderer({antialias:false,alpha:true,powerPreference:'low-power',preserveDrawingBuffer:false});
+  R.setClearColor(0,0);
+  R.setPixelRatio(Math.min(devicePixelRatio,1.25));
+  R.toneMapping = THREE.ACESFilmicToneMapping;
+  document.body.prepend(R.domElement);
 
-const drones=[];
-for(let i=0;i<6;i++){
-  const d=new THREE.Group();
-  add(new THREE.OctahedronGeometry(.28),titanium,0,0,d);
-  add(new THREE.SphereGeometry(.08),new THREE.MeshBasicMaterial({color:new THREE.Color(4,.2,.1)}),0,0,d).position.z=.25;
-  d.visible=false;scene.add(d);drones.push(d);
+  scene = new THREE.Scene();
+  scene.environment = makeEnvTex();
+  cam = new THREE.PerspectiveCamera(60,1,.1,100);
+  clock = new THREE.Clock();
+
+  scene.add(new THREE.AmbientLight('#8cf',.75));
+  const dirLight = new THREE.DirectionalLight('#fff',1.4);
+  dirLight.position.set(2,4,3);
+  scene.add(dirLight);
+
+  const add=(geo,mat,x,y,parent,z=0)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);parent.add(m);return m};
+  const metalMat=new THREE.MeshStandardMaterial({color:'#cfd6dd',metalness:.85,roughness:.3});
+  const darkMat=new THREE.MeshStandardMaterial({color:'#2c323a',metalness:.7,roughness:.45});
+  const brassMat=new THREE.MeshStandardMaterial({color:'#c9a15a',metalness:.85,roughness:.35});
+  const polyMat=new THREE.MeshStandardMaterial({color:'#1d2024',metalness:.15,roughness:.8});
+  const plasmaMat=new THREE.MeshBasicMaterial({color:'#3cf'});
+  const sightMat=new THREE.MeshBasicMaterial({color:'#4f8'});
+
+  sword = new THREE.Group();scene.add(sword);
+  add(new THREE.CylinderGeometry(.058,.062,.5,12),brassMat,0,0,sword);
+  add(new THREE.BoxGeometry(.12,1.65,.025),metalMat,0,1.05,sword);
+  add(new THREE.BoxGeometry(.02,1.35,.032),plasmaMat,-.04,1.05,sword);
+
+  gun = new THREE.Group();gun.visible=false;scene.add(gun);
+  gunBody = new THREE.Group();gun.add(gunBody);
+  add(new THREE.BoxGeometry(.105,.38,.17),polyMat,0,-.15,.07,gunBody).rotation.x=.22;
+  add(new THREE.BoxGeometry(.11,.09,.56),polyMat,0,.04,-.12,gunBody);
+  slide = new THREE.Group();gunBody.add(slide);
+  add(new THREE.BoxGeometry(.115,.135,.58),darkMat,0,.135,-.12,slide);
+  add(new THREE.BoxGeometry(.092,.02,.56),metalMat,0,.205,-.12,slide);
+  add(new THREE.SphereGeometry(.012,6,6),sightMat,0,.232,-.395,slide);
+  add(new THREE.CylinderGeometry(.032,.032,.62,10),metalMat,0,.14,-.16,gunBody).rotation.x=Math.PI/2;
+
+  muzzleLocal = V(0,.14,-.49);
+  laserGeo = new THREE.BufferGeometry().setFromPoints([V(0,0,0),V(0,0,-12)]);
+  const laserLine = new THREE.Line(laserGeo,new THREE.LineBasicMaterial({color:'#ff3030'}));
+  laserLine.position.copy(muzzleLocal);laserLine.frustumCulled=false;gunBody.add(laserLine);
+  laserDot = add(new THREE.SphereGeometry(.045,8,6),new THREE.MeshBasicMaterial({color:'#ff4040'}),0,0,scene);laserDot.visible=false;
+
+  flashMat = new THREE.MeshBasicMaterial({color:'#ffd27d',transparent:true,opacity:0,side:THREE.DoubleSide});
+  flashCone = add(new THREE.ConeGeometry(.14,.42,8),flashMat,0,.14,-.68,gunBody);flashCone.rotation.x=-Math.PI/2;
+  muzzleLight = new THREE.PointLight('#ffb040',0,5);muzzleLight.position.set(0,.14,-.55);gunBody.add(muzzleLight);
+
+  const cGeo=new THREE.CylinderGeometry(.012,.012,.042,6);
+  casings=Array.from({length:16},()=>{const m=add(cGeo,brassMat,0,0,scene);m.visible=false;m.userData={v:V(),rv:V(),t:0};return m});
+  const bGeo=new THREE.CylinderGeometry(.018,.018,.45,6);bGeo.rotateX(Math.PI/2);
+  const bMat=new THREE.MeshBasicMaterial({color:'#ffe082'});
+  bullets=Array.from({length:16},()=>{const m=add(bGeo,bMat,0,0,scene);m.visible=false;m.userData={v:V(),t:0};return m});
+  balls=Array.from({length:8},()=>{const m=add(new THREE.IcosahedronGeometry(.13,1),plasmaMat,0,0,scene);m.visible=false;m.userData={v:V(),t:0};return m});
+
+  const coreMat=new THREE.MeshBasicMaterial({color:'#f44'});
+  for(let i=0;i<6;i++){
+    const d=new THREE.Group();
+    add(new THREE.OctahedronGeometry(.28,0),metalMat,0,0,d);
+    add(new THREE.SphereGeometry(.08,6,6),coreMat,0,0,d).position.z=.25;
+    d.visible=false;scene.add(d);drones.push(d);
+  }
+
+  R.domElement.addEventListener('pointerdown',e=>{
+    if($('start').style.display!=='none')return;
+    drag={x:e.clientX,y:e.clientY,moved:false};
+  });
+  started=true;
+  resize();
 }
 
-let score=0,combo=1,wave=0,shake=0;
-const target={pos:V(),dir:V(0,1,0),q:null,s:1};
-let hand=null,lastSeen=0,lastVideo=-1;
-const hud=()=>$('hud').textContent=`Score ${score}  Combo x${combo}  Wave ${wave}  [${weaponMode.toUpperCase()}]`;
 function spawn(){
   wave++;
   drones.slice(0,Math.min(2+wave,6)).forEach(d=>{
@@ -193,39 +211,44 @@ function spawn(){
   });
   hud();
 }
-function shatter(d){d.visible=false;score+=100*combo;combo++;shake=.14;tone(180,30,.35,'square',.2);hud()}
+function shatter(d){d.visible=false;score+=100*combo;combo++;shake=.14;tone(180,30,.3,'square',.2);hud()}
 
+function ejectCasing(){
+  const c=casings.find(x=>!x.visible);if(!c)return;
+  c.visible=true;c.position.copy(gunBody.localToWorld(tmpVec.set(.06,.16,-.06)));
+  c.userData.v.copy(tmpRight.set(1,.8,.2).applyQuaternion(gun.quaternion).normalize().multiplyScalar(2.5));
+  c.userData.rv.set(rnd(18),rnd(18),rnd(18));c.userData.t=.8;
+}
 function fireGun(targetOverride=null){
   if(gunCool>0)return;gunCool=.22;
-  const origin=gunBody.localToWorld(muzzleLocal.clone());
-  const dir=targetOverride?targetOverride.clone().sub(origin).normalize():V(0,0,-1).applyQuaternion(gun.quaternion).normalize();
+  tmpOrigin.copy(muzzleLocal);gunBody.localToWorld(tmpOrigin);
+  if(targetOverride)tmpDir.copy(targetOverride).sub(tmpOrigin).normalize();
+  else tmpDir.set(0,0,-1).applyQuaternion(gun.quaternion).normalize();
   const bl=bullets.find(b=>!b.visible);
-  if(bl){bl.visible=true;bl.position.copy(origin);bl.quaternion.setFromUnitVectors(V(0,0,1),dir);bl.userData.v.copy(dir).multiplyScalar(28);bl.userData.t=1.1}
+  if(bl){bl.visible=true;activeBullets++;bl.position.copy(tmpOrigin);bl.quaternion.setFromUnitVectors(tmpVec.set(0,0,1),tmpDir);bl.userData.v.copy(tmpDir).multiplyScalar(28);bl.userData.t=1.1}
   slideBack=.095;recoil=.22;flashT=.055;flashCone.rotation.z=Math.random()*6.28;
   ejectCasing();shake=Math.max(shake,.07);gunshotSfx();
 }
 function fireSword(dir){
   const b=balls.find(x=>!x.visible);if(!b)return;
-  b.visible=true;b.position.copy(sword.localToWorld(V(0,1.6,0)));
-  b.userData={v:dir.clone().normalize().multiplyScalar(11),t:1.6};tone(700,90,.3,'sawtooth');
+  b.visible=true;activeBalls++;b.position.copy(sword.localToWorld(tmpVec.set(0,1.6,0)));
+  b.userData={v:dir.clone().normalize().multiplyScalar(11),t:1.6};tone(700,90,.28,'sawtooth');
 }
 function setWeapon(mode){
-  weaponMode=mode;sword.visible=mode==='sword';gun.visible=mode==='gun';laserDot.visible=false;
+  weaponMode=mode;
+  if(sword&&gun){sword.visible=mode==='sword';gun.visible=mode==='gun';laserDot.visible=false}
   $('wbtn').textContent=mode==='sword'?'Switch to Gun':'Switch to Sword';
   $('wbtn').classList.toggle('active',mode==='gun');
   say(mode==='gun'?'Pistol ready — point at drone to shoot':'Sword ready');hud();
 }
 
-const ov=$('ov'),g=ov.getContext('2d');
-let W=0,H=0,keys=false,screen=false,pillTimer;
-function say(t){const p=$('pill');p.hidden=false;p.textContent=t.slice(-45);clearTimeout(pillTimer);pillTimer=setTimeout(()=>p.hidden=true,3000)}
 function act(a){
   if(a==='weapon')setWeapon(weaponMode==='sword'?'gun':'sword');
   if(a==='drones'){if(wave){wave=0;drones.forEach(d=>d.visible=false);hud()}else spawn()}
-  if(a==='keys'){keys=!keys;say('Keyboard '+(keys?'on':'off'))}
-  if(a==='screen'){screen=!screen;say('Screen '+(screen?'on':'off'))}
+  if(a==='keys')say('Use touch or drag to aim');
+  if(a==='screen')say('AR overlay active');
   if(a==='what')say(lockedDrone?.visible?'Locked on drone':'Aim gun at a drone to lock');
-  if(a==='talk')say('Tap screen to fire, drag to aim');
+  if(a==='talk')say('Tap to shoot, drag to aim');
 }
 $('bar').onclick=e=>{const b=e.target.closest('button[data-a]');if(b)act(b.dataset.a)};
 
@@ -234,27 +257,28 @@ function gripPose(h){
   const p=h.map(q=>world(q.x,q.y).add(V(0,0,(base-q.z)*unit))),len=p[0].distanceTo(p[9]);
   const centre=p[0].clone().multiplyScalar(.25).addScaledVector(p[5],.3).addScaledVector(p[9],.25).addScaledVector(p[17],.2);
   if(weaponMode==='sword'){
-    const y=p[5].clone().sub(p[17]).normalize();
-    target.pos.copy(centre);target.dir.copy(y);target.q=null;target.s=Math.min(2.2,Math.max(.6,len/.55));
+    tmpY.copy(p[5]).sub(p[17]).normalize();
+    target.pos.copy(centre);target.dir.copy(tmpY);target.q=null;target.s=Math.min(2.2,Math.max(.6,len/.55));
   }else{
-    const aimVec=p[8].clone().sub(p[5]).normalize();
-    if(aimVec.z>.25)aimVec.z=-Math.abs(aimVec.z);
-    const fwd=aimVec.clone().add(V(0,0,-.45)).normalize();
-    const zAxis=fwd.clone().negate();
-    let up=p[5].clone().sub(p[0]).normalize();
-    const xAxis=up.clone().cross(zAxis).normalize();
-    if(xAxis.lengthSq()<.01)xAxis.set(1,0,0);
-    const yAxis=zAxis.clone().cross(xAxis).normalize();
+    tmpDir.copy(p[8]).sub(p[5]).normalize();
+    if(tmpDir.z>.25)tmpDir.z=-Math.abs(tmpDir.z);
+    tmpZ.copy(tmpDir).addScaledVector(tmpVec.set(0,0,-.45),1).normalize().negate();
+    tmpUp.copy(p[5]).sub(p[0]).normalize();
+    tmpX.copy(tmpUp).cross(tmpZ).normalize();
+    if(tmpX.lengthSq()<.01)tmpX.set(1,0,0);
+    tmpY.copy(tmpZ).cross(tmpX).normalize();
     const pinchNow=Math.hypot(h[4].x-h[8].x,h[4].y-h[8].y)<Math.hypot(h[0].x-h[9].x,h[0].y-h[9].y)*.38;
     if(pinchNow&&!wasGunPinch)fireGun();
     wasGunPinch=pinchNow;
-    target.pos.copy(centre);target.q=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis,yAxis,zAxis));
+    target.pos.copy(centre);
+    target.q=new THREE.Quaternion().setFromRotationMatrix(tmpBasis.makeBasis(tmpX,tmpY,tmpZ));
     target.s=Math.min(2.1,Math.max(.75,len/.42));
   }
 }
 
 function track(now){
-  if(!landmarker||!video.videoWidth||video.currentTime===lastVideo)return;lastVideo=video.currentTime;
+  if(document.hidden||!landmarker||video.readyState<2||video.currentTime===lastVideo)return;
+  lastVideo=video.currentTime;
   const res=landmarker.detectForVideo(video,now);
   const raw=res?.landmarks;if(!raw?.length){hand=null;return}
   const vw=video.videoWidth,vh=video.videoHeight,k=Math.max(innerWidth/vw,innerHeight/vh);
@@ -263,117 +287,127 @@ function track(now){
   hand=all[0];lastSeen=now;gripPose(hand);
 }
 
-let drag=null;
-R.domElement.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,moved:false}});
 addEventListener('pointermove',e=>{
-  if(!drag)return;
+  if(!drag||$('start').style.display!=='none'||!started)return;
   if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>12)drag.moved=true;
   if(!hand||performance.now()-lastSeen>250){
     const p=world(e.clientX,e.clientY,3);
     if(weaponMode==='gun'){
       const look=world(e.clientX,e.clientY,6);
-      target.q=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(target.pos,look,V(0,1,0)));
-      target.pos.lerp(V(p.x*.5,p.y*.5-.25,-2.2),.25);
+      target.q=new THREE.Quaternion().setFromRotationMatrix(tmpBasis.lookAt(target.pos,look,tmpUp.set(0,1,0)));
+      target.pos.lerp(tmpVec.set(p.x*.5,p.y*.5-.25,-2.2),.25);
     }else{
       const p4=world(e.clientX,e.clientY);
-      target.q=null;target.dir.copy(p4).sub(target.pos).setZ(0).add(V(0,.6,0)).normalize();target.pos.lerp(p4,.3);
+      target.q=null;target.dir.copy(p4).sub(target.pos).setZ(0).add(tmpVec.set(0,.6,0)).normalize();target.pos.lerp(p4,.3);
     }
   }
 });
 addEventListener('pointerup',()=>{
-  if(drag&&!drag.moved){
+  if(drag&&!drag.moved&&$('start').style.display==='none'&&started){
     if(weaponMode==='gun')fireGun();
-    else fireSword(V(0,1,0).applyQuaternion(sword.quaternion).add(V(0,0,-2)));
+    else fireSword(tmpVec.set(0,1,0).applyQuaternion(sword.quaternion).add(tmpDir.set(0,0,-2)));
   }
   drag=null;
 });
 
-const clock=new THREE.Clock(),aimRay=new THREE.Ray();
 function frame(){
-  const dt=Math.min(clock.getDelta(),.05),now=performance.now(),t=clock.elapsedTime;
-  track(now);
-  if(gunCool>0)gunCool-=dt;
+  if(document.hidden)return;
+  try{
+    const dt=Math.min(clock.getDelta(),.05),now=performance.now(),t=clock.elapsedTime;
+    track(now);
+    if(gunCool>0)gunCool-=dt;
 
-  const active=weaponMode==='gun'?gun:sword;
-  const ease=1-Math.exp(-dt*(hand?30:10));
-  active.position.lerp(target.pos,ease);
-  active.quaternion.slerp(target.q||new THREE.Quaternion().setFromUnitVectors(V(0,1,0),target.dir),ease);
-  active.scale.setScalar(active.scale.x+(target.s-active.scale.x)*ease);
-  active.updateMatrixWorld();
+    const active=weaponMode==='gun'?gun:sword;
+    const ease=1-Math.exp(-dt*(hand?30:10));
+    active.position.lerp(target.pos,ease);
+    if(target.q)active.quaternion.slerp(target.q,ease);
+    else active.quaternion.slerp(tmpQuat.setFromUnitVectors(tmpUp.set(0,1,0),target.dir),ease);
+    active.scale.setScalar(active.scale.x+(target.s-active.scale.x)*ease);
+    active.updateMatrixWorld();
 
-  if(weaponMode==='gun'){
-    slideBack=Math.max(0,slideBack-dt*1.1);recoil=Math.max(0,recoil-dt*2.2);
-    slide.position.z=slideBack;gunBody.rotation.x=recoil*.65;gunBody.position.z=recoil*.09;
-    flashT=Math.max(0,flashT-dt);flashMat.opacity=flashT>0?Math.min(1,flashT/.04):0;muzzleLight.intensity=flashT>0?10:0;
+    if(weaponMode==='gun'){
+      slideBack=Math.max(0,slideBack-dt*1.1);recoil=Math.max(0,recoil-dt*2.2);
+      slide.position.z=slideBack;gunBody.rotation.x=recoil*.65;gunBody.position.z=recoil*.09;
+      flashT=Math.max(0,flashT-dt);flashMat.opacity=flashT>0?Math.min(1,flashT/.04):0;muzzleLight.intensity=flashT>0?10:0;
 
-    const origin=gunBody.localToWorld(muzzleLocal.clone());
-    const dir=V(0,0,-1).applyQuaternion(gun.quaternion).normalize();
-    aimRay.set(origin,dir);
-    let best=null,bestDist=12;
-    for(const d of drones){
-      if(!d.visible)continue;
-      const along=d.position.clone().sub(origin).dot(dir);
-      if(along>0&&along<bestDist&&aimRay.distanceToPoint(d.position)<.65){best=d;bestDist=along}
+      tmpOrigin.copy(muzzleLocal);gunBody.localToWorld(tmpOrigin);
+      tmpDir.set(0,0,-1).applyQuaternion(gun.quaternion).normalize();
+      aimRay.set(tmpOrigin,tmpDir);
+      let best=null,bestDist=12;
+      for(const d of drones){
+        if(!d.visible)continue;
+        const along=tmpVec.copy(d.position).sub(tmpOrigin).dot(tmpDir);
+        if(along>0&&along<bestDist&&aimRay.distanceToPoint(d.position)<.65){best=d;bestDist=along}
+      }
+      if(best){
+        lockedDrone=best;lockTime+=dt;
+        laserDot.visible=true;laserDot.position.copy(best.position);
+        laserGeo.setFromPoints([muzzleLocal,gunBody.worldToLocal(tmpVec.copy(best.position))]);
+        if(lockTime>.18&&gunCool<=0){fireGun(best.position);lockTime=.05}
+      }else{
+        lockedDrone=null;lockTime=0;laserDot.visible=false;
+        laserGeo.setFromPoints([muzzleLocal,tmpVec.set(muzzleLocal.x,muzzleLocal.y,muzzleLocal.z-12)]);
+      }
     }
-    if(best){
-      lockedDrone=best;lockTime+=dt;
-      laserDot.visible=true;laserDot.position.copy(best.position);
-      laserGeo.setFromPoints([muzzleLocal.clone(),gunBody.worldToLocal(best.position.clone())]);
-      if(lockTime>.18&&gunCool<=0){fireGun(best.position);lockTime=.05}
-    }else{
-      lockedDrone=null;lockTime=0;laserDot.visible=false;
-      laserGeo.setFromPoints([muzzleLocal.clone(),V(muzzleLocal.x,muzzleLocal.y,muzzleLocal.z-12)]);
+
+    let expired=false;
+    for(const bl of bullets)if(bl.visible){
+      bl.position.addScaledVector(bl.userData.v,dt);bl.userData.t-=dt;
+      for(const d of drones)if(d.visible&&d.position.distanceTo(bl.position)<.62){shatter(d);bl.visible=false;activeBullets--;break}
+      if(bl.visible&&bl.userData.t<0){bl.visible=false;activeBullets--;expired=true}
     }
-  }
+    for(const b of balls)if(b.visible){
+      b.position.addScaledVector(b.userData.v,dt);b.userData.t-=dt;
+      for(const d of drones)if(d.visible&&d.position.distanceTo(b.position)<.55){shatter(d);b.visible=false;activeBalls--;break}
+      if(b.visible&&b.userData.t<0){b.visible=false;activeBalls--;expired=true}
+    }
+    if(expired&&activeBullets<=0&&activeBalls<=0){activeBullets=0;activeBalls=0;combo=1;hud()}
 
-  for(const bl of bullets)if(bl.visible){
-    bl.position.addScaledVector(bl.userData.v,dt);bl.userData.t-=dt;
-    for(const d of drones)if(d.visible&&d.position.distanceTo(bl.position)<.62){shatter(d);bl.visible=false;break}
-    if(bl.userData.t<0){bl.visible=false;combo=1;hud()}
-  }
-  for(const b of balls)if(b.visible){
-    b.position.addScaledVector(b.userData.v,dt);b.userData.t-=dt;
-    for(const d of drones)if(d.visible&&d.position.distanceTo(b.position)<.55){shatter(d);b.visible=false;break}
-    if(b.userData.t<0){b.visible=false;combo=1;hud()}
-  }
-  for(const c of casings)if(c.visible){
-    c.userData.t-=dt;c.userData.v.y-=9.8*dt;c.position.addScaledVector(c.userData.v,dt);
-    c.rotation.x+=c.userData.rv.x*dt;c.rotation.y+=c.userData.rv.y*dt;c.rotation.z+=c.userData.rv.z*dt;
-    if(c.userData.t<0)c.visible=false;
-  }
-  for(const d of drones)if(d.visible){
-    d.position.copy(d.userData.home).add(V(Math.sin(t+d.userData.ph)*.3,Math.sin(t*1.7+d.userData.ph)*.2,0));
-  }
-  if(wave&&!drones.some(d=>d.visible))spawn();
+    for(const c of casings)if(c.visible){
+      c.userData.t-=dt;c.userData.v.y-=9.8*dt;c.position.addScaledVector(c.userData.v,dt);
+      c.rotation.x+=c.userData.rv.x*dt;c.rotation.y+=c.userData.rv.y*dt;c.rotation.z+=c.userData.rv.z*dt;
+      if(c.userData.t<0)c.visible=false;
+    }
+    for(const d of drones)if(d.visible){
+      d.position.copy(d.userData.home).add(tmpVec.set(Math.sin(t+d.userData.ph)*.3,Math.sin(t*1.7+d.userData.ph)*.2,0));
+    }
+    if(wave&&!drones.some(d=>d.visible))spawn();
 
-  shake=Math.max(0,shake-dt*.6);
-  cam.position.set(rnd(shake*.3),rnd(shake*.3),0);
-  composer.render();
+    shake=Math.max(0,shake-dt*.6);
+    cam.position.set(rnd(shake*.3),rnd(shake*.3),0);
+    R.render(scene,cam);
 
-  if(W!==innerWidth||H!==innerHeight){W=ov.width=innerWidth;H=ov.height=innerHeight}
-  g.clearRect(0,0,W,H);
-  if(weaponMode==='gun'&&lockedDrone?.visible){
-    const v=lockedDrone.position.clone().project(cam);
-    const rx=(v.x+1)/2*W,ry=(1-v.y)/2*H;
-    g.strokeStyle='#ff4040';g.lineWidth=2.5;g.beginPath();g.arc(rx,ry,24,0,7);g.stroke();
+    g.clearRect(0,0,W,H);
+    if(weaponMode==='gun'&&lockedDrone?.visible){
+      const v=tmpVec.copy(lockedDrone.position).project(cam);
+      const rx=(v.x+1)/2*W,ry=(1-v.y)/2*H;
+      g.strokeStyle='#ff4040';g.lineWidth=2.5;g.beginPath();g.arc(rx,ry,24,0,7);g.stroke();
+    }
+  }catch(e){
+    const el=$('err');if(el)el.textContent='Frame error: '+(e?.message||e);
   }
 }
 
 const help={
-  NotAllowedError:'Camera permission was denied. Allow Camera in site settings.',
+  NotAllowedError:'Camera permission was denied. Allow Camera in Chrome site settings.',
   NotFoundError:'No camera device found.',
   NotReadableError:'Camera is busy in another app.',
   InsecureContext:'Deploy over HTTPS (GitHub Pages works automatically).'
 };
 async function openCamera(){
-  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
-    throw Object.assign(new Error('InsecureContext'),{name:'InsecureContext'});
-  }
-  video.srcObject?.getTracks().forEach(t=>t.stop());
-  let stream;
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false})}
-  catch(e){if(e?.name==='NotAllowedError')throw e;stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}
-  video.srcObject=stream;await video.play();resize();
+  if(camBusy)return;camBusy=true;
+  try{
+    if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
+      throw Object.assign(new Error('InsecureContext'),{name:'InsecureContext'});
+    }
+    video.srcObject?.getTracks().forEach(t=>t.stop());
+    let stream;
+    try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing}},audio:false})}
+    catch(e){if(e?.name==='NotAllowedError')throw e;stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}
+    video.srcObject=stream;
+    await video.play().catch(err=>{if(err?.name!=='AbortError')throw err});
+    resize();
+  }finally{camBusy=false}
 }
 async function loadModels(){
   try{
@@ -385,7 +419,7 @@ async function loadModels(){
 }
 function begin(){
   $('start').style.display='none';
-  resize();
+  initScene();
   target.pos=world(innerWidth*.65,innerHeight*.7);
   sword.position.copy(target.pos);gun.position.copy(target.pos);
   spawn();
@@ -398,7 +432,7 @@ async function flipCamera(){
 }
 $('flip').onclick=flipCamera;
 $('sim').onclick=()=>{
-  ac??=new (window.AudioContext||window.webkitAudioContext)();
+  ensureAudio();
   video.srcObject?.getTracks().forEach(t=>t.stop());
   document.body.classList.add('sim');
   begin();
@@ -406,8 +440,7 @@ $('sim').onclick=()=>{
 $('go').onclick=async()=>{
   $('go').disabled=true;$('err').textContent='';$('info').textContent='Requesting camera…';
   try{
-    ac??=new (window.AudioContext||window.webkitAudioContext)();
-    if(ac.state==='suspended')await ac.resume();
+    ensureAudio();
     await openCamera();begin();loadModels();
   }catch(e){
     const code=e?.name||'Error';
