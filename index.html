@@ -17,7 +17,7 @@ button{flex:none;border:2px solid #fff;border-radius:22px;background:#173f35;col
 <div id="msg">Tap Start and allow the camera.</div>
 <div id="bar">
 <button data-a="start">Start</button><button data-a="what">What is this?</button><button data-a="talk">Talk</button>
-<button data-a="sword">Sword</button><button data-a="blaster">Blaster</button><button data-a="keys">Keyboard</button>
+<button data-a="sword">Sword</button><button data-a="blaster">Blaster</button><button data-a="fireball">Fireball</button><button data-a="game">Cup game</button><button data-a="keys">Keyboard</button>
 <button data-a="screen">Screen</button><button data-a="vr">VR view</button>
 </div>
 <script type="module">
@@ -25,7 +25,7 @@ const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const M='https://storage.googleapis.com/mediapipe-models/';
 const out=document.getElementById('c'),o=out.getContext('2d'),s=document.createElement('canvas'),g=s.getContext('2d');
 const video=document.createElement('video');video.playsInline=video.muted=true;
-let W,H,hands,detector,objs=[],hand=null,tip=null,pinch=false,was=false,weapon='',keys=false,screen=true,vr=false;
+let W,H,hands,detector,objs=[],hand=null,tip=null,pinch=false,was=false,weapon='',keys=false,screen=false,vr=false;
 let typed='',pointed=null,find='',shots=[],lastDet=0,lastT=-1,panel={x:20,y:90},drag=null;
 const panda={x:80,y:300,tx:80,ty:300,say:'Hi!'};
 const msg=t=>document.getElementById('msg').textContent=t;
@@ -37,13 +37,15 @@ async function start(){
   if(hands)return;
   try{
     msg('Opening camera…');
-    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}});
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640},height:{ideal:480}}});
     await video.play();
     msg('Loading AI models (first time takes a while)…');
     const T=await import(V+'/vision_bundle.mjs');
     const files=await T.FilesetResolver.forVisionTasks(V+'/wasm');
-    detector=await T.ObjectDetector.createFromOptions(files,{baseOptions:{modelAssetPath:M+'object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'},runningMode:'VIDEO',scoreThreshold:.4,maxResults:6});
-    hands=await T.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:M+'hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:1});
+    const make=async(C,path,extra)=>{const opt=dg=>({baseOptions:{modelAssetPath:M+path,delegate:dg},runningMode:'VIDEO',...extra});
+      try{return await C.createFromOptions(files,opt('GPU'))}catch{return C.createFromOptions(files,opt('CPU'))}};
+    hands=await make(T.HandLandmarker,'hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{numHands:2,minHandDetectionConfidence:.4,minTrackingConfidence:.4});
+    detector=await make(T.ObjectDetector,'object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite',{scoreThreshold:.4,maxResults:4});
     msg('Point at an object with your index finger. Pinch to press keys.');
     requestAnimationFrame(loop);
   }catch(e){msg('Could not start: '+e.message+'. Use Chrome, an https link and internet.')}
@@ -57,11 +59,17 @@ function box(x,y,w,h,fill){g.fillStyle=fill;g.beginPath();g.roundRect(x,y,w,h,8)
 function text(t,x,y,size=15,color='#fff'){g.fillStyle=color;g.font=size+'px system-ui';g.textAlign='center';g.fillText(t,x,y)}
 function dot(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
 
+let hand2=null,seen=0;
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 function see(now){
   if(video.currentTime===lastT)return;lastT=video.currentTime;
-  const h=hands.detectForVideo(video,now).landmarks[0];
-  hand=h?h.map(p=>map(p.x*video.videoWidth,p.y*video.videoHeight)):null;
-  if(now-lastDet>200){lastDet=now;
+  const all=hands.detectForVideo(video,now).landmarks.map(h=>h.map(p=>map(p.x*video.videoWidth,p.y*video.videoHeight)));
+  if(all.length){
+    if(hand&&all[1]&&dist(all[1][0],hand[0])<dist(all[0][0],hand[0]))all.reverse();
+    hand=hand?all[0].map((p,i)=>({x:hand[i].x+(p.x-hand[i].x)*.65,y:hand[i].y+(p.y-hand[i].y)*.65})):all[0];
+    hand2=all[1]||null;seen=now;
+  }else if(now-seen>300)hand=hand2=null;
+  if(now-lastDet>700){lastDet=now;
     objs=detector.detectForVideo(video,now).detections.map(d=>{const b=d.boundingBox,p=map(b.originX,b.originY);
       return{name:d.categories[0].categoryName,x:p.x,y:p.y,w:b.width*p.k,h:b.height*p.k}})}
 }
@@ -86,14 +94,71 @@ function virtualScreen(){
   text('I see: '+([...new Set(objs.map(d=>d.name))].join(', ')||'nothing yet').slice(0,34),cx,panel.y+102,13);
 }
 
+let finger=0,lastShot=0,was2=false,game=false,cups=[],ball=null;
+const ext=i=>dist(hand[i],hand[0])>dist(hand[i-2],hand[0])*1.1;
+const line=(a,b,w,c)=>{g.strokeStyle=c;g.lineWidth=w;g.lineCap='round';g.beginPath();g.moveTo(a.x,a.y);g.lineTo(b.x,b.y);g.stroke()};
+function toggle(w){weapon=weapon===w?'':w;msg(weapon?weapon+' equipped':'Weapon put away')}
+
+function skills(size){
+  const tips=[12,16,20],names=['sword','blaster','fireball'];
+  const ds=tips.map(i=>dist(hand[4],hand[i])),m=Math.min(...ds);
+  const f=m<size*.3&&ext(8)?tips[ds.indexOf(m)]:0;
+  if(f&&!finger)toggle(names[tips.indexOf(f)]);
+  finger=f;
+  if(!weapon&&[8,12,16,20].every(ext))['Grab','Sword','Blaster','Fire'].forEach((t,i)=>{const p=hand[8+i*4];
+    dot(p.x,p.y-28,22,'#0af6');text(t,p.x,p.y-24,12)});
+}
+
+function hologram(){
+  for(const[a,b]of[[0,5],[5,9],[9,13],[13,17],[17,0],[1,4],[5,8],[9,12],[13,16],[17,20],[0,1]])line(hand[a],hand[b],2,'#8ef9');
+  if(weapon||keys)return;
+  const w=hand[0],r=Math.max(34,dist(w,hand[9])*.4),c={x:w.x,y:w.y+r*.6};
+  g.strokeStyle='#fff';g.lineWidth=3;g.beginPath();g.arc(c.x,c.y,r,0,7);g.stroke();
+  text(new Date().toTimeString().slice(0,5),c.x,c.y+7,20);
+  const t2=hand2&&hand2[8];let touch=false;
+  [['Keys','keys'],['Screen','screen'],['Game','game']].forEach(([label,a],i)=>{const p={x:c.x+(i-1)*(r+22),y:c.y+r+28},on=t2&&dist(t2,p)<30;
+    dot(p.x,p.y,26,on?'#f2b134':'#0568');text(label,p.x,p.y+4,12);
+    if(on){touch=true;if(!was2)act(a)}});
+  was2=touch;
+  [...new Set(objs.map(d=>d.name))].forEach((n,i)=>text('• '+n,c.x+r+50,c.y-20+i*20,14,'#cff'));
+}
+
 function drawWeapon(now){
-  if(!hand)return;
-  const a=hand[0],b=hand[9],ang=Math.atan2(b.y-a.y,b.x-a.x),L=Math.hypot(b.x-a.x,b.y-a.y);
-  g.save();g.translate(b.x,b.y);g.rotate(ang);
-  if(weapon==='sword'){g.shadowColor='#3ff';g.shadowBlur=20;box(0,-7,L*3,14,'#bff');g.shadowBlur=0;box(-6,-24,12,48,'#f2b134')}
-  else{box(-10,-20,L*1.4,28,'#d9442f');box(-10,0,22,36,'#222')}
-  g.restore();
-  if(weapon==='blaster'&&pinch&&!was)shots.push({x:b.x+Math.cos(ang)*L*1.4,y:b.y+Math.sin(ang)*L*1.4,a:ang,t:now});
+  if(!weapon)return;
+  if(!hand){text('Show your hand to hold the '+weapon,W/2,H/2,18);return}
+  const size=dist(hand[0],hand[9]),palm={x:(hand[0].x+hand[5].x+hand[17].x)/3,y:(hand[0].y+hand[5].y+hand[17].y)/3};
+  const toward=(a,b,len,from)=>{const k=len/(dist(a,b)||1);return{x:from.x+(b.x-a.x)*k,y:from.y+(b.y-a.y)*k}};
+  if(weapon==='sword'){
+    const end=toward(hand[17],hand[5],size*2.8,palm),hilt=toward(hand[5],hand[17],size*.6,palm);
+    const q=toward(hand[17],hand[5],size*.55,palm),dx=q.x-palm.x,dy=q.y-palm.y;
+    line(q,end,size*.3,'#3ff8');line(q,end,size*.12,'#fff');line(hilt,q,size*.22,'#532');
+    line({x:q.x-dy,y:q.y+dx},{x:q.x+dy,y:q.y-dx},size*.16,'#f2b134');
+    for(const c of cups){const m={x:(q.x+end.x)/2,y:(q.y+end.y)/2};if(dist(c,m)<40||dist(c,end)<35)c.hit=true}
+  }else if(weapon==='blaster'){
+    const end=toward(hand[5],hand[8],size*1.5,hand[5]);
+    line(palm,hand[5],size*.4,'#222');line(hand[0],end,size*.28,'#d9442f');
+    if(pinch&&now-lastShot>250)fire(end,hand[5],end,now,8);
+  }else{
+    dot(palm.x,palm.y,size*.45+Math.sin(now/80)*4,'#f807');dot(palm.x,palm.y,size*.25,'#fe8');
+    if(pinch&&!was)fire(palm,hand[0],hand[9],now,22);
+  }
+}
+function fire(p,a,b,now,r){lastShot=now;shots.push({x:p.x,y:p.y,a:Math.atan2(b.y-a.y,b.x-a.x),t:now,r})}
+
+function newGame(){cups=[0,1,2,3,4,5].map(i=>({x:W/2+[-48,0,48,-24,24,0][i],y:H*.25+[0,0,0,44,44,88][i]}));
+  ball={x:W/2,y:H*.6,vx:0,vy:0,held:false}}
+function playGame(){
+  if(!game)return;
+  const b=ball;
+  if(pinch&&!was&&tip&&dist(tip,b)<60)b.held=true;
+  if(b.held){if(pinch&&tip){b.vx=(tip.x-b.x)*.7+b.vx*.3;b.vy=(tip.y-b.y)*.7+b.vy*.3;b.x=tip.x;b.y=tip.y}else b.held=false}
+  else if(b.vx||b.vy){b.x+=b.vx;b.y+=b.vy;b.vy+=.6;
+    if(b.y>H||b.x<0||b.x>W)Object.assign(b,{x:W/2,y:H*.6,vx:0,vy:0})}
+  for(const c of cups){if(dist(c,b)<36&&!b.held)c.hit=true;if(shots.some(p=>p.pos&&dist(c,p.pos)<30))c.hit=true}
+  cups=cups.filter(c=>!c.hit);
+  for(const c of cups)box(c.x-18,c.y-22,36,44,'#d33');
+  dot(b.x,b.y,20,'#ddd');
+  text(cups.length?'Pinch the ball and throw. Cups left: '+cups.length:'You win!',W/2,H*.25-40,16);
 }
 
 function drawPanda(now){
@@ -114,30 +179,33 @@ function loop(now){
   requestAnimationFrame(loop);
   see(now);
   tip=hand?hand[8]:null;
-  if(hand){const size=Math.hypot(hand[9].x-hand[0].x,hand[9].y-hand[0].y),d=Math.hypot(hand[4].x-hand[8].x,hand[4].y-hand[8].y);
-    pinch=d<size*(was?.45:.3)}else pinch=false;
+  const size=hand?dist(hand[0],hand[9]):0;
+  pinch=!!hand&&dist(hand[4],hand[8])<size*(was?.5:.32);
   const m=map(0,0);g.drawImage(video,m.x,m.y,video.videoWidth*m.k,video.videoHeight*m.k);
-  const hit=tip&&!weapon&&!keys?objs.filter(d=>inside(tip,d)).sort((a,b)=>a.w*a.h-b.w*b.h)[0]:null;
+  const hit=tip&&!weapon&&!keys&&!game?objs.filter(d=>inside(tip,d)).sort((a,b)=>a.w*a.h-b.w*b.h)[0]:null;
   if(hit&&hit.name!==pointed?.name)speak('That is a '+hit.name);
   pointed=hit||null;
   for(const d of objs){const on=d===hit||(find&&d.name.includes(find));
-    g.strokeStyle=on?'#f2b134':'#fff';g.lineWidth=on?5:2;g.strokeRect(d.x,d.y,d.w,d.h);text(d.name,d.x+d.w/2,d.y+18,16,g.strokeStyle)}
+    g.strokeStyle=on?'#f2b134':'#fff8';g.lineWidth=on?4:1;g.strokeRect(d.x,d.y,d.w,d.h);text(d.name,d.x+d.w/2,d.y+18,14)}
   if(screen)virtualScreen();
   if(keys)keyboard(pinch&&!was);
-  if(weapon)drawWeapon(now);
+  if(hand){hologram();skills(size)}
+  drawWeapon(now);
   shots=shots.filter(p=>now-p.t<700);
-  for(const p of shots){const d=(now-p.t)*.9;dot(p.x+Math.cos(p.a)*d,p.y+Math.sin(p.a)*d,8,'#f2b134')}
+  for(const p of shots){const k=(now-p.t)*.9;p.pos={x:p.x+Math.cos(p.a)*k,y:p.y+Math.sin(p.a)*k};dot(p.pos.x,p.pos.y,p.r,'#f2b134')}
+  playGame();
   drawPanda(now);
-  if(tip)dot(tip.x,tip.y,pinch?14:8,'#f2b134');
+  if(tip)dot(tip.x,tip.y,pinch?12:6,'#f2b134');
+  text(hand?'Hand found':'No hand: hold it 30 to 60 cm away',W/2,70,13,hand?'#7f7':'#f99');
   was=pinch;
-  o.clearRect(0,0,W,H);
-  if(vr){const h=H/2,y=(H-h)/2;o.drawImage(s,0,y,W/2,h);o.drawImage(s,W/2,y,W/2,h)}else o.drawImage(s,0,0);
+  if(vr){o.clearRect(0,0,W,H);o.drawImage(s,0,H/4,W/2,H/2);o.drawImage(s,W/2,H/4,W/2,H/2)}else o.drawImage(s,0,0);
 }
 
 function act(a){
   if(a==='start')start();
   if(a==='what'){const d=pointed||[...objs].sort((a,b)=>b.w*b.h-a.w*a.h)[0];speak(d?'That is a '+d.name:'I cannot tell yet')}
-  if(a==='sword'||a==='blaster')weapon=weapon===a?'':a;
+  if(a==='sword'||a==='blaster'||a==='fireball')toggle(a);
+  if(a==='game'){game=!game;if(game){newGame();screen=false}}
   if(a==='keys')keys=!keys;
   if(a==='screen')screen=!screen;
   if(a==='vr')vr=!vr;
@@ -152,7 +220,7 @@ function listen(){
     if(f){find=f[1].trim();speak('Looking for '+find)}
     else if(t.includes('what'))act('what');
     else if(t.includes('clear')){find='';weapon='';keys=false}
-    else for(const a of['sword','blaster','keyboard','screen'])if(t.includes(a))act(a==='keyboard'?'keys':a)};
+    else for(const a of['sword','blaster','fireball','game','keyboard','screen'])if(t.includes(a))act(a==='keyboard'?'keys':a)};
   r.onerror=e=>msg('Voice error: '+e.error);
   r.start();
 }
